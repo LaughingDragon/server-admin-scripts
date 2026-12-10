@@ -32,8 +32,14 @@
 # apt-listbugs-hook.conf (owned by root, writable only by root), before use.
 #
 # Install:      Point apt's Pre-Install-Pkgs hook at this script instead of
-#               apt-listbugs, in a file such as /etc/apt/apt.conf.d/10apt-listbugs:
+#               apt-listbugs, in a file such as /etc/apt/apt.conf.d/10apt-listbugs.
+#               All four lines are needed: apt-listbugs reads the package list
+#               in apt's version 3 format from file descriptor 20.
 #                   DPkg::Pre-Install-Pkgs {"/usr/local/sbin/apt-listbugs-hook.sh apt";};
+#                   DPkg::Tools::Options::/usr/local/sbin/apt-listbugs-hook.sh "";
+#                   DPkg::Tools::Options::/usr/local/sbin/apt-listbugs-hook.sh::Version "3";
+#                   DPkg::Tools::Options::/usr/local/sbin/apt-listbugs-hook.sh::InfoFD "20";
+#                   AptListbugs::Severities "critical,grave";
 # Exit status:  apt-listbugs' own (non-zero stops the install).
 
 # ---- Settings -------------------------------------------------------------
