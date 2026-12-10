@@ -1,0 +1,13 @@
+# /etc/astrolabe/drupal-files-backup.conf: settings for drupal-files-backup.sh.
+#
+# Copy to /etc/astrolabe/drupal-files-backup.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+PUBLIC_FILES=/var/www/example/web/sites/default/files
+PRIVATE_FILES=/var/www/example-private      # empty if the site has none
+BACKUPS=/var/backups/example                # files-update-*.tgz here go offsite
+OFFSITE=/usr/local/sbin/offsite-backup.sh
+ALERT_MAIL=""                               # optional: mail a failed directory check
+                                            # (body on stdin, subject in $1)

@@ -1,0 +1,24 @@
+# Example unit for safe-weekly-update.sh. Copy to /etc/systemd/system/,
+# change the account and paths, then: systemctl daemon-reload
+[Unit]
+Description=Weekly site update (safe-weekly-update.sh)
+Documentation=man:systemd.service(5)
+Wants=network-online.target
+After=network-online.target mariadb.service apache2.service
+
+[Service]
+Type=oneshot
+# An account with sudo rights for the steps that need root (apt, tar,
+# apache2ctl), and write access to the project folder.
+User=deploy
+Group=deploy
+WorkingDirectory=/var/www/example
+Environment=HOME=/home/deploy
+Environment=PATH=/var/www/example/vendor/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+# "+" runs the lock wait as root (fuser needs to see root processes).
+ExecStartPre=+/usr/local/sbin/wait-for-apt-lock.sh
+ExecStart=/usr/local/sbin/safe-weekly-update.sh
+# Runs after every run, success or failure, and mails the summary.
+ExecStopPost=/usr/local/sbin/unit-run-report.sh
+TimeoutStartSec=2h

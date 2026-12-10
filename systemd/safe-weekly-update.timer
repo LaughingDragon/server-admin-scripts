@@ -1,0 +1,13 @@
+# Example timer: Sunday 03:30 local time. 03:30 sits outside the
+# 02:00-03:00 hour that daylight saving time skips or repeats.
+[Unit]
+Description=Run safe-weekly-update.service weekly, Sunday 03:30
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+AccuracySec=1min
+Persistent=false
+Unit=safe-weekly-update.service
+
+[Install]
+WantedBy=timers.target

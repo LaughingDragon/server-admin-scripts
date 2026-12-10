@@ -1,0 +1,18 @@
+# /etc/astrolabe/geoip-refresh.conf: settings for geoip-refresh.sh.
+#
+# Copy to /etc/astrolabe/geoip-refresh.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+SITE=/var/www/example              # Drupal project root (vendor/autoload.php)
+DIR=/var/lib/geoip                 # where the database lives
+FILE_OWNER=root                    # owner and group of the installed file:
+FILE_GROUP=www-data                #   the web server reads it, cannot change it
+WEB_USER=www-data                  # reads the installed release stamp
+TEST_IP=192.0.2.1                  # set this to a public address you know
+                                   # resolves to a country: the check needs an
+                                   # answer (192.0.2.1 is a documentation
+                                   # address and resolves to none)
+ALERT_MAIL=""                      # optional: mail a failed directory check
+                                   # (body on stdin, subject in $1)

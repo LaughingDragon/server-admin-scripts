@@ -1,0 +1,13 @@
+# /etc/astrolabe/drush-config-export.conf: settings for drush-config-export.sh.
+#
+# Copy to /etc/astrolabe/drush-config-export.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+SITE=/var/www/example              # the Drupal project root (holds vendor/)
+SYNC_DIR=/var/www/example/config/sync   # the config export folder
+WEB_USER=www-data                  # the web server account
+WEB_GROUP=www-data
+ALERT_MAIL=""                      # optional: mail a failed directory check
+                                   # (body on stdin, subject in $1)

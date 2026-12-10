@@ -1,0 +1,16 @@
+# /etc/astrolabe/site-watch.conf: settings for site-watch.sh.
+#
+# Copy to /etc/astrolabe/site-watch.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+BASE=https://example.com
+PATHS=(/ /about /robots.txt /core/misc/drupal.js)
+FAILS_TO_ALERT=2
+REALERT_SECONDS=3600
+INTERVAL_WORDS="5 minutes"              # how often the timer runs, for the mail
+MAIL=/usr/local/sbin/mail-with-fallback.sh
+ERROR_LOG=/var/log/apache2/error.log    # named in the alert, "look first"
+WATCH_UNIT=site-watch.service
+STATE_DEFAULT=/var/lib/site-watch

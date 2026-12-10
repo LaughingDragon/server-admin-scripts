@@ -1,0 +1,31 @@
+# /etc/astrolabe/safe-weekly-update.conf: settings for safe-weekly-update.sh.
+#
+# Copy to /etc/astrolabe/safe-weekly-update.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+SITE=/var/www/example                    # Drupal project root (composer.json, vendor/)
+SYNC_DIR=config/sync                     # config sync folder, relative to SITE
+BACKUPS=/var/backups/example             # this script's backups go here
+KEEP=5                                   # newest database dumps kept
+CODE_KEEP=2                              # newest code backups kept
+FILES_KEEP=2                             # newest uploaded-files backups kept
+WEB_USER=www-data                        # the web server account
+WEB_GROUP=www-data
+OFFSITE=/usr/local/sbin/offsite-backup.sh          # bucket upload + verify
+FILES_BACKUP=/usr/local/sbin/drupal-files-backup.sh
+GEOIP_REFRESH=/usr/local/sbin/geoip-refresh.sh
+STRAY_SCAN=/usr/local/sbin/scan-webroot-strays.sh
+APT_ROLLBACK=/usr/local/sbin/apt-rollback          # reinstalls previous .debs: --since TIME
+LISTBUGS_LOG=/var/log/apt-listbugs-hook.log        # named in the apt message only
+SMOKE_HOST=example.com                   # must answer 200, checked on this server
+SMOKE_LOCAL_IP=127.0.0.1
+SMOKE_PATHS=(/ /user/login /robots.txt /core/misc/drupal.js)
+ROBOTS_APPEND=assets/scaffold/robots-append.txt    # relative to SITE; its first
+                                                   # line must be in web/robots.txt
+HARDENING_CONF=/etc/apache2/conf-enabled/example-hardening.conf  # must exist
+LOG_TAG=safe-weekly-update               # syslog tag and summary title
+ALERT_MAIL=""                            # optional: also mail a failed directory
+                                         # check (body on stdin, subject in $1);
+                                         # the run's report mail reports it anyway

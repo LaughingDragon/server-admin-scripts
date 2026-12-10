@@ -1,0 +1,10 @@
+# /etc/astrolabe/unit-run-report.conf: settings for unit-run-report.sh.
+#
+# Copy to /etc/astrolabe/unit-run-report.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+UNIT=safe-weekly-update.service           # the job's unit
+JOB_NAME="Site update"                    # how the job is named in the subject
+MAIL_COMMAND=/usr/local/sbin/mail-with-fallback.sh

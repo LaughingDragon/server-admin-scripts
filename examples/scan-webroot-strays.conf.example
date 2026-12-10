@@ -1,0 +1,11 @@
+# /etc/astrolabe/scan-webroot-strays.conf: settings for scan-webroot-strays.sh.
+#
+# Copy to /etc/astrolabe/scan-webroot-strays.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+WEBROOT_DEFAULT=/var/www/example/web
+BACKUPS=/var/backups/example     # named in the warning: where strays belong
+ALERT_MAIL=""                    # optional: mail a failed directory check
+                                 # (body on stdin, subject in $1)

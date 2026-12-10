@@ -1,0 +1,14 @@
+# /etc/astrolabe/mail-with-fallback.conf: settings for mail-with-fallback.sh.
+#
+# Copy to /etc/astrolabe/mail-with-fallback.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+SITE=/var/www/example                    # Drupal project root (holds vendor/)
+SITE_CONF=/etc/astrolabe/site.conf       # holds ALERT_TO=admin@example.com
+MSMTPRC=/etc/msmtp-alerts                # root-only msmtp config (see above)
+MSMTP_ACCOUNT=alerts
+WEB_USER=www-data                        # the web server account
+FROM_NAME="Example site"                 # sender name if Drupal's SMTP settings have none
+MSMTP_FROM_NAME="Example server"         # sender name on the msmtp path

@@ -1,0 +1,9 @@
+# /etc/astrolabe/wait-for-apt-lock.conf: settings for wait-for-apt-lock.sh.
+#
+# Copy to /etc/astrolabe/wait-for-apt-lock.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+TRIES=90            # look this many times ...
+SLEEP_SECONDS=10    # ... this far apart

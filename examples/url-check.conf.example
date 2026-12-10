@@ -1,0 +1,14 @@
+# /etc/astrolabe/url-check.conf: settings for url-check.sh.
+#
+# Copy to /etc/astrolabe/url-check.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+HOST=example.com                       # the site, asked on this server
+LOCAL_IP=127.0.0.1
+EXPECT_FILE="$(dirname "$0")/expect.txt"
+OLD_HOST=""                            # e.g. old.example.com: OLD_PATH there must
+OLD_PATH=/                             #   answer 301; empty = skip this check
+SITE=""                                # Drupal project root: drush must bootstrap;
+                                       #   empty = skip this check

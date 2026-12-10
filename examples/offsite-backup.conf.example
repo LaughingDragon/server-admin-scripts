@@ -1,0 +1,24 @@
+# /etc/astrolabe/offsite-backup.conf: settings for offsite-backup.sh.
+#
+# Copy to /etc/astrolabe/offsite-backup.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+BUCKET=gs://example-backups              # no trailing slash
+BACKUPS=/var/backups/example             # where the local backups live
+LOCAL_KEEP=2                             # newest N of each kind kept locally
+ARCHIVE_KEEP=4                           # newest code archives kept in the bucket
+RETENTION_DAYS=90
+LONG_DAYS=366                            # for monthly-db/
+SITE=/var/www/example                    # Drupal project root, for "directive"
+CUSTOM_CODE=(web/modules/custom web/themes/custom)   # relative to SITE
+FILES_BACKUP=/usr/local/sbin/drupal-files-backup.sh
+STATUS_FILE=/var/backups/example/.offsite-last       # "epoch object" of the last
+                                                     # verified upload
+ARCHIVE_PATHS=(/var/www/example/web/modules/custom /var/www/example/web/themes/custom
+               /var/www/example/config/sync /var/www/example/composer.json
+               /var/www/example/composer.lock /usr/local/sbin/offsite-backup.sh)
+ARCHIVE_GLOBS=('/usr/local/sbin/*.sh' '/etc/systemd/system/site-*')   # added if they exist
+ALERT_MAIL=""                            # optional: mail a failed directory check
+                                         # (body on stdin, subject in $1)

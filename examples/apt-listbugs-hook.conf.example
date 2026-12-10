@@ -1,0 +1,10 @@
+# /etc/astrolabe/apt-listbugs-hook.conf: settings for apt-listbugs-hook.sh.
+#
+# Copy to /etc/astrolabe/apt-listbugs-hook.conf (owner root, not writable by group
+# or others; mode 600, or 640 with the group of the account that runs the
+# script) and change the values. Anything left out keeps the default in
+# the script. This file is read as shell, so quote values with spaces.
+
+PREF=/etc/apt/preferences.d/apt-listbugs
+LOG=/var/log/apt-listbugs-hook.log
+LOG_TAG=apt-listbugs-hook
