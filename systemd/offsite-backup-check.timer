@@ -1,0 +1,13 @@
+# Example unit for offsite-backup.sh. Copy to /etc/systemd/system/,
+# change the account and paths, then: systemctl daemon-reload
+[Unit]
+Description=Run offsite-backup-check.service daily 08:20
+
+[Timer]
+OnCalendar=*-*-* 08:20:00
+AccuracySec=1min
+Persistent=true
+Unit=offsite-backup-check.service
+
+[Install]
+WantedBy=timers.target

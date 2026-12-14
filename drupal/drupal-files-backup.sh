@@ -34,6 +34,9 @@
 # drupal-files-backup.conf (see "Config file" below), before use.
 #
 # Usage:        drupal-files-backup.sh DEST.tgz
+#               drupal-files-backup.sh -     write the archive to standard
+#                                            output instead (nothing on disk;
+#                                            for streaming it offsite)
 #               Run as the admin account; uses sudo to read files the web
 #               server owns. The archive is written 600.
 # Exit status:  0 written (and uploaded, for BACKUPS/files-update-*.tgz),
@@ -131,8 +134,12 @@ dest=${1:?usage: drupal-files-backup.sh DEST.tgz}
 dest_dir=$(dirname -- "$dest")
 [[ $dest_dir == /* ]] || dest_dir="$PWD/${dest_dir#./}"
 dest_dir=${dest_dir%/.}
-check_dirs "$PUBLIC_FILES" ${PRIVATE_FILES:+"$PRIVATE_FILES"} "$dest_dir:w" \
-  || dir_check_failed drupal-files-backup
+if [ "$dest" = - ]; then
+  check_dirs "$PUBLIC_FILES" ${PRIVATE_FILES:+"$PRIVATE_FILES"} || dir_check_failed drupal-files-backup >&2
+else
+  check_dirs "$PUBLIC_FILES" ${PRIVATE_FILES:+"$PRIVATE_FILES"} "$dest_dir:w" \
+    || dir_check_failed drupal-files-backup
+fi
 
 PUB=${PUBLIC_FILES#/}
 paths=("$PUB")
@@ -142,6 +149,12 @@ if [ -n "$PRIVATE_FILES" ]; then
   paths+=("$PRIV")
   excludes+=(--exclude="$PRIV/styles")
 fi
+# Streaming: the archive goes to standard output and nothing is written.
+if [ "$dest" = - ]; then
+  sudo tar -C / -czpf - "${excludes[@]}" "${paths[@]}"
+  exit 0
+fi
+
 tmp="$dest.part"
 ( umask 077; : > "$tmp" )
 # sudo reads the files; the redirect runs as you on purpose, so the

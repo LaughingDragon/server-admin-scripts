@@ -5,6 +5,8 @@ Description=Weekly site update (safe-weekly-update.sh)
 Documentation=man:systemd.service(5)
 Wants=network-online.target
 After=network-online.target mariadb.service apache2.service
+# If the scheduled backup is running or queued, start after it.
+After=offsite-backup-weekly.service
 
 [Service]
 Type=oneshot
@@ -18,7 +20,13 @@ Environment=PATH=/var/www/example/vendor/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 # "+" runs the lock wait as root (fuser needs to see root processes).
 ExecStartPre=+/usr/local/sbin/wait-for-apt-lock.sh
-ExecStart=/usr/local/sbin/safe-weekly-update.sh
+# Back up first unless a full backup was verified offsite in the last 24
+# hours (waits for the backup lock). If that backup fails it mails the
+# alert and exits 1, so the update does not run.
+ExecStartPre=/usr/local/sbin/offsite-backup.sh ensure-recent 24
+# The update holds the same lock as backups for its whole run, and waits
+# for it (up to 2 hours) rather than skipping.
+ExecStart=/usr/bin/flock -w 7200 /run/lock/offsite-backup.lock /usr/local/sbin/safe-weekly-update.sh
 # Runs after every run, success or failure, and mails the summary.
 ExecStopPost=/usr/local/sbin/unit-run-report.sh
-TimeoutStartSec=2h
+TimeoutStartSec=5h

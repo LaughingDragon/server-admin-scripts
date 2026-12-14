@@ -36,11 +36,15 @@
 # safe-weekly-update.conf (see "Config file" below), before use.
 #
 # Usage:        safe-weekly-update.sh            real update
-#               safe-weekly-update.sh --dry-run  show what would change, change nothing
-#                                 (no backups, apt -s, composer --dry-run,
+#               safe-weekly-update.sh --dry-run  log each step, change nothing
+#                                 (takes BACKUP_LOCK and runs the backup check
+#                                 first, like the unit does; then no update
+#                                 backups, no apt update, apt -s, no composer,
 #                                 drush updatedb:status instead of updatedb,
-#                                 permission check reports but repairs
-#                                 nothing, smoke test runs, no rollback)
+#                                 no cache rebuild, permission check reports
+#                                 but repairs nothing, smoke test runs, no
+#                                 rollback). It mails nothing itself; only a
+#                                 failed backup check mails its alert.
 #               Suggested schedule: weekly, at a quiet hour, from a systemd
 #               timer, with wait-for-apt-lock.sh as ExecStartPre= and
 #               unit-run-report.sh as ExecStopPost=.
@@ -107,6 +111,9 @@ FILES_KEEP=2                             # newest uploaded-files backups kept
 WEB_USER=www-data                        # the web server account
 WEB_GROUP=www-data
 OFFSITE=/usr/local/sbin/offsite-backup.sh          # bucket upload + verify
+BACKUP_LOCK=/run/lock/offsite-backup.lock          # shared with offsite-backup.sh;
+                                                   # the unit holds it for a real run
+BACKUP_MAX_AGE_H=24                                # back up first if none verified since
 FILES_BACKUP=/usr/local/sbin/drupal-files-backup.sh
 GEOIP_REFRESH=/usr/local/sbin/geoip-refresh.sh
 STRAY_SCAN=/usr/local/sbin/scan-webroot-strays.sh
@@ -424,6 +431,23 @@ ${DIR_PROBLEMS}"
 #    writable where the run writes. If one is not, stop here: the summary
 #    shows the failed step and the reason, and the run's own report mail
 #    (unit-run-report.sh as ExecStopPost=) sends it.
+# Dry run: the same backup check and lock as the unit (ExecStartPre=
+# offsite-backup.sh ensure-recent, ExecStart= under flock on BACKUP_LOCK).
+# The check takes and releases the lock itself, so it runs first.
+if [ "$DRY" -eq 1 ]; then
+  step "backup check (verified full backup in the last $BACKUP_MAX_AGE_H h, else back up now)"
+  if ! "$OFFSITE" ensure-recent "$BACKUP_MAX_AGE_H"; then
+    echo "(dry run) the backup failed: a real update would be HELD here (alert mailed)"
+    exit 1
+  fi
+  ok
+  step "shared lock $BACKUP_LOCK"
+  exec 8>"$BACKUP_LOCK"
+  flock -w 7200 8 || { echo "the lock is still held after 2 hours"; exit 1; }
+  echo "(dry run) holding $BACKUP_LOCK until the end of the run"
+  ok
+fi
+
 step "directory check"
 if ! check_dirs "$SITE:w" "$SITE/web:w" "$SITE/$SYNC_DIR" "$BACKUPS:w"; then
   echo "Nothing was changed."
@@ -482,7 +506,11 @@ ok
 
 # 2. OS packages.
 step "apt update and upgrade"
-sudo apt-get update
+if [ "$DRY" -eq 1 ]; then
+  echo "(dry run) would run: apt-get update; apt-get -y upgrade (simulated below on the current lists)"
+else
+  sudo apt-get update
+fi
 php_pkgs() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 'php*' 'libapache2-mod-php*' 2>/dev/null || true; } | awk '$1 == "ii" {print $2, $3}' | sort; }
 php_before=$(php_pkgs)
 if [ "$DRY" -eq 1 ]; then
@@ -551,7 +579,7 @@ ok
 # 3. Drupal packages with their dependencies.
 step "composer update drupal/* --with-all-dependencies"
 if [ "$DRY" -eq 1 ]; then
-  composer update 'drupal/*' --with-all-dependencies --dry-run --no-interaction
+  echo "(dry run) would run: composer update 'drupal/*' --with-all-dependencies --no-interaction"
 else
   lock_before=$(sha256sum < composer.lock)
   CODE_TOUCHED=1
@@ -572,6 +600,7 @@ ok
 # 4. Database updates and cache rebuild.
 step "drush updatedb and cache rebuild"
 if [ "$DRY" -eq 1 ]; then
+  echo "(dry run) would run: drush updatedb -y; drush cache:rebuild. Pending now:"
   "${DRUSH[@]}" updatedb:status
 else
   "${DRUSH[@]}" updatedb -y
@@ -608,7 +637,11 @@ fi
 
 # 6. Security advisories.
 step "composer audit"
-composer audit --no-interaction
+if [ "$DRY" -eq 1 ]; then
+  echo "(dry run) would run: composer audit --no-interaction"
+else
+  composer audit --no-interaction
+fi
 ok
 
 # 6a. Code archive (see offsite-backup.sh code-archive): custom code,

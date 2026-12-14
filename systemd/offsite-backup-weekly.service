@@ -1,0 +1,18 @@
+# Example unit for offsite-backup.sh. Copy to /etc/systemd/system/,
+# change the account and paths, then: systemctl daemon-reload
+[Unit]
+Description=Weekly site backup: database, config, custom code, files; offsite first, one local copy
+Documentation=file:///usr/local/sbin/offsite-backup.sh
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+Environment=HOME=/home/deploy
+Environment=LANG=C.UTF-8
+ExecStart=/usr/local/sbin/offsite-backup.sh weekly
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=idle

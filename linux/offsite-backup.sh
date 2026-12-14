@@ -46,7 +46,12 @@
 #               offsite-backup.sh weekly             scheduled backup, same contents, to
 #                                                    weekly/<date>/; mails ALERT_SUBJECT if it
 #                                                    fails, or if too little disk is left
-#                                                    for a local copy (then offsite only)
+#                                                    for a local copy (then each part is
+#                                                    streamed to the bucket, nothing on disk)
+#               offsite-backup.sh weekly --test-stream  force the streamed path into test/
+#               offsite-backup.sh ensure-recent [H]  before a site update: back up first unless a
+#                                                    full backup verified in the last H hours (24);
+#                                                    exit 1 (update held, alert mailed) if it fails
 #               offsite-backup.sh weekly --test-alert  make nothing; send the alert mail
 #                                                    once, marked as a test
 #               offsite-backup.sh freshness          mail ALERT_SUBJECT if the newest object
@@ -96,7 +101,7 @@ LOCK_FILE=/run/lock/offsite-backup.lock  # directive and weekly backups take it,
 LOCK_WAIT=7200                           # they never overlap (seconds to wait)
 MIN_FREE_MB=1536                         # weekly: if less would be left on / after
                                          # the backup, no local copy (offsite only)
-STAGING=/dev/shm                         # where an offsite-only backup is built
+STREAM_CHUNK=8Mi                         # low-disk path: gcloud upload chunk (memory)
 STALE_DAYS=8                             # freshness: alert past this age
 ALERT_SUBJECT="Backup missing or failed"
 ARCHIVE_PATHS=(/var/www/example/web/modules/custom /var/www/example/web/themes/custom
@@ -372,11 +377,20 @@ alert() {
   fi
 }
 
-# take_lock: directive and weekly backups share LOCK_FILE, so one waits
-# for the other (up to LOCK_WAIT seconds) and they never overlap.
+# take_lock: directive and weekly backups, and the weekly site update,
+# share LOCK_FILE, so each waits for the others (up to LOCK_WAIT seconds)
+# and they never overlap. Taking it again in the same run is a no-op.
 take_lock() {
+  [ -n "${LOCK_HELD:-}" ] && return 0
   exec 9>"$LOCK_FILE"
-  flock -w "$LOCK_WAIT" 9 || { log "another backup still holds $LOCK_FILE after ${LOCK_WAIT}s"; return 1; }
+  flock -w "$LOCK_WAIT" 9 || { log "another backup or update still holds $LOCK_FILE after ${LOCK_WAIT}s"; return 1; }
+  LOCK_HELD=1
+}
+
+# mark_full WHERE: record a full backup that is verified offsite. The
+# site update reads this (ensure-recent) to decide whether to back up first.
+mark_full() {
+  echo "$(date +%s) $1" > "$BACKUPS/.full-last"
 }
 
 # make_backup DIR: db.sql.gz, custom-code.tgz, config-sync.tgz, files.tgz.
@@ -392,6 +406,47 @@ make_backup() {
   for f in "$b"/*.tgz; do gzip -t "$f"; done
   chmod 600 "$b"/*
   echo "backup: $b"
+}
+
+# The four parts as streams, for the low-disk path. Each writes gzip data
+# to standard output; the same dump and tar commands as make_backup.
+part_db()     { (cd "$SITE" && vendor/bin/drush sql:dump) | gzip -c; }
+part_code()   { tar -C "$SITE" -czf - "${CUSTOM_CODE[@]}"; }
+part_config() { tar -C "$SITE" -czf - config/sync; }
+part_files()  { "$FILES_BACKUP" -; }
+
+# stream_put OBJECT PART: pipe PART straight into the bucket (no file, and
+# gcloud holds at most one STREAM_CHUNK in memory). Prints the sha256 of
+# the bytes as they were uploaded, computed on the way (tee).
+stream_put() {
+  local obj=$1 part=$2 h
+  h=$( { "$part" | tee >(sha256sum | cut -c1-64 >&3) \
+        | CLOUDSDK_STORAGE_UPLOAD_CHUNK_SIZE=$STREAM_CHUNK \
+          gcloud storage cp --no-user-output-enabled - "$obj" >&2; } 3>&1 ) \
+    || { log "STREAM UPLOAD FAILED: $obj" >&2; return 1; }
+  [ ${#h} -eq 64 ] || { log "STREAM UPLOAD FAILED: no checksum for $obj" >&2; return 1; }
+  echo "$h"
+}
+
+# stream_verify OBJECT SHA256: download OBJECT as a stream through gzip -t
+# and compare its sha256 with the one taken during the upload.
+stream_verify() {
+  local obj=$1 want=$2 got
+  got=$( { gcloud storage cat "$obj" | tee >(sha256sum | cut -c1-64 >&3) | gzip -t; } 3>&1 ) \
+    || { log "VERIFY FAILED: $obj does not download as a valid gzip stream"; return 1; }
+  [ "$got" = "$want" ] || { log "VERIFY FAILED: $obj sha256 $got, uploaded $want"; return 1; }
+  log "streamed + verified: $obj (gzip -t ok, sha256 $want)"
+}
+
+# stream_backup FOLDER: the four parts straight to FOLDER in the bucket,
+# each verified. Nothing is written to local disk.
+stream_backup() {
+  local dir=$1 name part h
+  for name in db.sql.gz:part_db config-sync.tgz:part_config custom-code.tgz:part_code files.tgz:part_files; do
+    part=${name#*:}; name=${name%%:*}
+    h=$(stream_put "$dir/$name" "$part") || return 1
+    stream_verify "$dir/$name" "$h" || return 1
+  done
 }
 
 # keep_only B: B is verified offsite, so it becomes the only full backup
@@ -421,16 +476,19 @@ cmd_directive() {
     log "upload problems: the new backup is not verified offsite; nothing local deleted"
     return 1
   fi
+  mark_full "$BUCKET/directive/$(basename "$b")/"
   keep_only "$b"
 }
 
 # weekly_run: the scheduled backup. Same contents as a directive backup,
 # in the bucket under weekly/<date>/. If less than MIN_FREE_MB would be
-# left on / after it (estimated from the newest local backup), it is built
-# in STAGING instead, uploaded, verified and removed: no local copy, and
-# the alert says so. Prints WARNING: lines for the alert.
+# left on / after it (estimated from the newest local backup), each part
+# is streamed straight to the bucket and verified there instead: no local
+# copy (the existing one stays), and it returns 3 so the alert says so.
+# WEEKLY_TEST_STREAM=1 forces that path into test/ in the bucket and
+# records nothing (for testing).
 weekly_run() {
-  local b est free left stamp
+  local b est free left stamp dir
   check_dirs "$SITE" || { printf '%s' "$DIR_PROBLEMS"; return 2; }
   take_lock
   stamp=$(date +%Y-%m-%d-%H%M%S)
@@ -439,13 +497,20 @@ weekly_run() {
   free=$(( $(df -Pm / | awk 'NR==2 {print $4}') ))
   left=$(( free - est ))
   log "free on /: ${free} MB; backup about ${est} MB; would leave ${left} MB (minimum ${MIN_FREE_MB} MB)"
-  if [ "$left" -lt "$MIN_FREE_MB" ]; then
-    b="$STAGING/weekly-$stamp"
-    echo "WARNING: only ${free} MB free on /, so this backup was built in $STAGING and sent offsite only; there is no new local copy. Free up disk space."
-    make_backup "$b"
-    if ! put_path weekly "$b"; then rm -rf -- "$b"; log "upload did not verify"; return 1; fi
-    rm -rf -- "$b"
-    log "offsite only: $BUCKET/weekly/$(bucket_name weekly "$b")/ verified, staging copy removed"
+  if [ -n "${WEEKLY_TEST_STREAM:-}" ] || [ "$left" -lt "$MIN_FREE_MB" ]; then
+    if [ -n "${WEEKLY_TEST_STREAM:-}" ]; then
+      dir="$BUCKET/test/weekly-stream-$stamp"
+      echo "TEST: low-disk path forced; streaming to $dir/ (nothing recorded, no local change)"
+    else
+      dir="$BUCKET/weekly/${stamp:0:10}"
+      echo "WARNING: only ${free} MB free on /, so this backup was streamed straight to the bucket; there is no new local copy (the previous one is kept). Free up disk space."
+    fi
+    stream_backup "$dir" || { log "streamed backup did not verify"; return 1; }
+    log "offsite only: $dir/ verified, nothing written locally"
+    if [ -z "${WEEKLY_TEST_STREAM:-}" ]; then
+      echo "$(date +%s) $dir/files.tgz" > "$STATUS_FILE"
+      mark_full "$dir/"
+    fi
     return 3
   fi
   b="$BACKUPS/weekly-$stamp"
@@ -455,19 +520,14 @@ weekly_run() {
     return 1
   fi
   log "verified in the bucket: $BUCKET/weekly/$(bucket_name weekly "$b")/"
+  mark_full "$BUCKET/weekly/$(bucket_name weekly "$b")/"
   keep_only "$b"
 }
 
-# cmd_weekly [--test-alert]: run weekly_run, mail the alert if it failed
-# or went offsite-only, then check freshness. --test-alert makes no
-# backup and only sends the alert once, marked as a test.
-cmd_weekly() {
-  if [ "${1:-}" = "--test-alert" ]; then
-    alert "TEST ONLY (offsite-backup.sh weekly --test-alert on $(uname -n), $(date '+%F %T %Z'))." \
-          "No backup was made and nothing is wrong. A real alert looks like this and says what failed."
-    return $?
-  fi
-  local out rc
+# run_backup NOTE: run weekly_run, show its output, and mail the alert if
+# it failed (adding NOTE) or went offsite only. Returns weekly_run's status.
+run_backup() {
+  local note=$1 out rc
   out=$(mktemp)
   set +e
   ( set -e; weekly_run ) 2>&1 | tee "$out"
@@ -475,13 +535,55 @@ cmd_weekly() {
   set -e
   case $rc in
     0) ;;
-    3) alert "The weekly backup on $(uname -n) went OFFSITE ONLY (low disk space)." "" "$(cat "$out")" ;;
+    3) if [ -n "${WEEKLY_TEST_STREAM:-}" ]; then log "test: no alert mailed"
+       else alert "The weekly backup on $(uname -n) went OFFSITE ONLY (low disk space)." "" "$(cat "$out")"; fi ;;
     *) alert "The weekly backup on $(uname -n) FAILED (exit $rc) at $(date '+%F %T %Z')." \
-             "The newest good backup is the one before it. Output:" "" "$(tail -n 40 "$out")" ;;
+             ${note:+"$note"} "The newest good backup is the one before it. Output:" "" "$(tail -n 40 "$out")" ;;
   esac
   rm -f -- "$out"
+  return "$rc"
+}
+
+# cmd_weekly [--test-alert | --test-stream]: the scheduled backup, then
+# the freshness check. --test-alert makes no backup and only sends the
+# alert once, marked as a test. --test-stream forces the low-disk
+# (streamed) path into test/ in the bucket, mails nothing, changes
+# nothing local; delete the test objects afterwards.
+cmd_weekly() {
+  if [ "${1:-}" = "--test-alert" ]; then
+    alert "TEST ONLY (offsite-backup.sh weekly --test-alert on $(uname -n), $(date '+%F %T %Z'))." \
+          "No backup was made and nothing is wrong. A real alert looks like this and says what failed."
+    return $?
+  fi
+  local rc=0
+  if [ "${1:-}" = "--test-stream" ]; then
+    WEEKLY_TEST_STREAM=1 run_backup "" || rc=$?
+    [ "$rc" = 3 ]; return
+  fi
+  run_backup "" || rc=$?
   cmd_freshness || true
   [ "$rc" = 0 ] || [ "$rc" = 3 ]
+}
+
+# cmd_ensure_recent [HOURS]: for the site update (ExecStartPre). Under the
+# lock, if no full backup was verified offsite in the last HOURS (24), take
+# one now. If that fails, alert that the update was held and exit 1, so
+# systemd does not start the update.
+cmd_ensure_recent() {
+  local hours=${1:-24} when=0 where="" rc=0 now
+  take_lock
+  now=$(date +%s)
+  [ -r "$BACKUPS/.full-last" ] && read -r when where < "$BACKUPS/.full-last"
+  if [ "$when" -gt 0 ] && [ $(( now - when )) -lt $(( hours * 3600 )) ]; then
+    log "recent verified backup: $where from $(date -d "@$when" '+%F %T') ($(( (now - when) / 60 )) min ago); no new backup"
+    return 0
+  fi
+  log "no full backup verified in the last ${hours} h: backing up before the update"
+  run_backup "The site update was HELD (not run) because this backup failed." || rc=$?
+  case $rc in
+    0|3) log "backup verified; the update may run" ;;
+    *) log "backup failed (exit $rc): the update is held"; return 1 ;;
+  esac
 }
 
 # cmd_freshness: alert if the newest object in the bucket is older than
@@ -526,7 +628,7 @@ cmd_retention() {
 # writable directory the settings name.
 case ${1:-} in
   put|directive) check_dirs "$BACKUPS:w" || dir_check_failed offsite-backup ;;
-  weekly) [ "${2:-}" = "--test-alert" ] || check_dirs "$BACKUPS:w" || {
+  weekly|ensure-recent) [ "${2:-}" = "--test-alert" ] || check_dirs "$BACKUPS:w" || {
             alert "The weekly backup on $(uname -n) did not start: directory check failed." "$DIR_PROBLEMS"
             exit 2; } ;;
 esac
@@ -538,6 +640,7 @@ case ${1:-} in
   directive) shift; cmd_directive "$@" ;;
   weekly) shift; cmd_weekly "$@" ;;
   freshness) cmd_freshness ;;
+  ensure-recent) shift; cmd_ensure_recent "$@" ;;
   verify) shift; verify "$1" "$2" && log "verified: $1" ;;
   *) sed -n '/^# Usage:/,/^# Exit status:/p' "$0"; exit 2 ;;
 esac
