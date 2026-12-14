@@ -42,7 +42,15 @@
 #               offsite-backup.sh directive ID       pre-change backup: db, custom
 #                                                    code, config sync, files; upload and
 #                                                    verify, then delete every OTHER local
-#                                                    pre-* backup (one stays local)
+#                                                    pre-* or weekly-* backup (one stays local)
+#               offsite-backup.sh weekly             scheduled backup, same contents, to
+#                                                    weekly/<date>/; mails ALERT_SUBJECT if it
+#                                                    fails, or if too little disk is left
+#                                                    for a local copy (then offsite only)
+#               offsite-backup.sh weekly --test-alert  make nothing; send the alert mail
+#                                                    once, marked as a test
+#               offsite-backup.sh freshness          mail ALERT_SUBJECT if the newest object
+#                                                    in the bucket is older than STALE_DAYS
 #               offsite-backup.sh verify OBJECT PATH compare one object with a file
 #               offsite-backup.sh retention [--dry-run]  apply the retention below
 #               OFFSITE_NO_PRUNE=1 offsite-backup.sh put ...   upload, delete nothing
@@ -55,7 +63,9 @@
 #   files       files/       files-update-*.tgz        (safe-weekly-update.sh)
 #   code-update code-update/ code-update-*.tgz         (safe-weekly-update.sh rollback)
 #   directive   directive/   pre-*/ directories        (one per change)
-#   misc        misc/        anything else; never pruned locally
+#   weekly      weekly/      weekly-*/ directories     (the weekly timer; the
+#                                                       bucket folder is the date)
+#   misc        misc/       anything else; never pruned locally
 #
 # Every object gets custom-time = the file's mtime, so retention counts
 # from when the backup was made, not when it was uploaded: delete after
@@ -82,6 +92,13 @@ CUSTOM_CODE=(web/modules/custom web/themes/custom)   # relative to SITE
 FILES_BACKUP=/usr/local/sbin/drupal-files-backup.sh
 STATUS_FILE=/var/backups/example/.offsite-last       # "epoch object" of the last
                                                      # verified upload
+LOCK_FILE=/run/lock/offsite-backup.lock  # directive and weekly backups take it, so
+LOCK_WAIT=7200                           # they never overlap (seconds to wait)
+MIN_FREE_MB=1536                         # weekly: if less would be left on / after
+                                         # the backup, no local copy (offsite only)
+STAGING=/dev/shm                         # where an offsite-only backup is built
+STALE_DAYS=8                             # freshness: alert past this age
+ALERT_SUBJECT="Backup missing or failed"
 ARCHIVE_PATHS=(/var/www/example/web/modules/custom /var/www/example/web/themes/custom
                /var/www/example/config/sync /var/www/example/composer.json
                /var/www/example/composer.lock /usr/local/sbin/offsite-backup.sh)
@@ -218,6 +235,7 @@ prefix_for() {
     files) echo files ;;
     code-update) echo code-update ;;
     directive) echo directive ;;
+    weekly) echo weekly ;;
     misc) echo misc ;;
     *) log "unknown kind $1"; return 1 ;;
   esac
@@ -232,8 +250,21 @@ local_list() {   # newest first
     files) ls -1dt "$BACKUPS"/files-update-*.tgz 2>/dev/null ;;
     code-update) ls -1dt "$BACKUPS"/code-update-*.tgz 2>/dev/null ;;
     directive) ls -1dt "$BACKUPS"/pre-*/ 2>/dev/null | sed 's:/$::' ;;
+    weekly) ls -1dt "$BACKUPS"/weekly-*/ 2>/dev/null | sed 's:/$::' ;;
+    full) ls -1dt "$BACKUPS"/pre-*/ "$BACKUPS"/weekly-*/ 2>/dev/null | sed 's:/$::' ;;
     misc) : ;;
   esac
+}
+
+# bucket_name KIND PATH: the folder or file name used in the bucket. A
+# weekly backup's folder is its date (weekly-2026-12-20-031700 -> 2026-12-20).
+bucket_name() {
+  local b
+  b=$(basename "$2")
+  if [ "$1" = weekly ]; then
+    b=${b#weekly-}; b=${b:0:10}
+  fi
+  echo "$b"
 }
 
 # put_path KIND PATH: upload a file, or every file of a directory.
@@ -242,7 +273,7 @@ put_path() {
   prefix=$(prefix_for "$kind")
   if [ -d "$path" ]; then
     while IFS= read -r f; do
-      obj="$BUCKET/$prefix/$(basename "$path")/${f#"$path"/}"
+      obj="$BUCKET/$prefix/$(bucket_name "$kind" "$path")/${f#"$path"/}"
       if upload_one "$f" "$obj"; then
         case $f in *.sql.gz) monthly_copy "$obj" "$f" || rc=1 ;; esac
       else
@@ -326,37 +357,149 @@ cmd_code_archive() {
   done
 }
 
-# Pre-change backup ("directive ID"): writes BACKUPS/pre-ID-<timestamp>/
-# with db.sql.gz, custom-code.tgz, config-sync.tgz, files.tgz, uploads it
-# and verifies every file in the bucket (size + MD5). Only once the new
-# copy is verified offsite are the OTHER local pre-* backups deleted, so
-# exactly one directive backup stays on local disk.
-# OFFSITE_NO_PRUNE does not apply here. If the upload does not verify,
-# nothing local is deleted and the exit status is 1.
-cmd_directive() {
-  local id=${1:?usage: offsite-backup.sh directive ID} b
-  check_dirs "$SITE" || dir_check_failed offsite-backup
-  b="$BACKUPS/pre-$id-$(date +%Y%m%d-%H%M%S)"
+# alert BODY...: mail ALERT_SUBJECT through ALERT_MAIL (body as given),
+# and log it. Without ALERT_MAIL the text only goes to stderr and syslog.
+alert() {
+  local body
+  body="$(printf '%s\n' "$@")"
+  logger -t offsite-backup -p user.err "$ALERT_SUBJECT: $(printf '%s' "$body" | head -1)" 2>/dev/null || true
+  if [ -n "${ALERT_MAIL:-}" ]; then
+    printf '%s\n' "$body" | "$ALERT_MAIL" "$ALERT_SUBJECT" >/dev/null 2>&1 \
+      && log "alert mailed: $ALERT_SUBJECT" \
+      || { log "the alert mail could not be sent"; return 1; }
+  else
+    printf '%s\n%s\n' "$ALERT_SUBJECT" "$body" >&2
+  fi
+}
+
+# take_lock: directive and weekly backups share LOCK_FILE, so one waits
+# for the other (up to LOCK_WAIT seconds) and they never overlap.
+take_lock() {
+  exec 9>"$LOCK_FILE"
+  flock -w "$LOCK_WAIT" 9 || { log "another backup still holds $LOCK_FILE after ${LOCK_WAIT}s"; return 1; }
+}
+
+# make_backup DIR: db.sql.gz, custom-code.tgz, config-sync.tgz, files.tgz.
+make_backup() {
+  local b=$1
   mkdir -m 700 "$b"
   (cd "$SITE" && vendor/bin/drush sql:dump --gzip --result-file="$b/db.sql" >/dev/null)
   gzip -t "$b/db.sql.gz"
   tar -C "$SITE" -czf "$b/custom-code.tgz" "${CUSTOM_CODE[@]}"
   tar -C "$SITE" -czf "$b/config-sync.tgz" config/sync
   "$FILES_BACKUP" "$b/files.tgz" >/dev/null
+  local f
+  for f in "$b"/*.tgz; do gzip -t "$f"; done
   chmod 600 "$b"/*
   echo "backup: $b"
-  local p rc=0
-  put_path directive "$b" || rc=1
-  if [ $rc -ne 0 ]; then
-    log "upload problems: the new backup is not verified offsite; nothing local deleted"
-    return 1
-  fi
-  # The new backup is verified offsite: keep it as the only local one.
+}
+
+# keep_only B: B is verified offsite, so it becomes the only full backup
+# (pre-* or weekly-*) on local disk.
+keep_only() {
+  local b=$1 p
   while IFS= read -r p; do
     [ -n "$p" ] && [ "$p" != "$b" ] || continue
     rm -rf -- "$p"
     log "previous local backup removed (newest is verified offsite): $p"
-  done < <(local_list directive)
+  done < <(local_list full)
+}
+
+# Pre-change backup ("directive ID"): writes BACKUPS/pre-ID-<timestamp>/,
+# uploads it and verifies every file in the bucket (size + MD5). Only once
+# the new copy is verified offsite are the OTHER local full backups
+# (pre-* and weekly-*) deleted, so exactly one stays on local disk.
+# OFFSITE_NO_PRUNE does not apply here. If the upload does not verify,
+# nothing local is deleted and the exit status is 1.
+cmd_directive() {
+  local id=${1:?usage: offsite-backup.sh directive ID} b
+  check_dirs "$SITE" || dir_check_failed offsite-backup
+  take_lock
+  b="$BACKUPS/pre-$id-$(date +%Y%m%d-%H%M%S)"
+  make_backup "$b"
+  if ! put_path directive "$b"; then
+    log "upload problems: the new backup is not verified offsite; nothing local deleted"
+    return 1
+  fi
+  keep_only "$b"
+}
+
+# weekly_run: the scheduled backup. Same contents as a directive backup,
+# in the bucket under weekly/<date>/. If less than MIN_FREE_MB would be
+# left on / after it (estimated from the newest local backup), it is built
+# in STAGING instead, uploaded, verified and removed: no local copy, and
+# the alert says so. Prints WARNING: lines for the alert.
+weekly_run() {
+  local b est free left stamp
+  check_dirs "$SITE" || { printf '%s' "$DIR_PROBLEMS"; return 2; }
+  take_lock
+  stamp=$(date +%Y-%m-%d-%H%M%S)
+  est=$(du -sm "$(local_list full | head -1)" 2>/dev/null | cut -f1) || true
+  est=$(( ${est:-200} * 12 / 10 + 20 ))
+  free=$(( $(df -Pm / | awk 'NR==2 {print $4}') ))
+  left=$(( free - est ))
+  log "free on /: ${free} MB; backup about ${est} MB; would leave ${left} MB (minimum ${MIN_FREE_MB} MB)"
+  if [ "$left" -lt "$MIN_FREE_MB" ]; then
+    b="$STAGING/weekly-$stamp"
+    echo "WARNING: only ${free} MB free on /, so this backup was built in $STAGING and sent offsite only; there is no new local copy. Free up disk space."
+    make_backup "$b"
+    if ! put_path weekly "$b"; then rm -rf -- "$b"; log "upload did not verify"; return 1; fi
+    rm -rf -- "$b"
+    log "offsite only: $BUCKET/weekly/$(bucket_name weekly "$b")/ verified, staging copy removed"
+    return 3
+  fi
+  b="$BACKUPS/weekly-$stamp"
+  make_backup "$b"
+  if ! put_path weekly "$b"; then
+    log "upload problems: the new backup is not verified offsite; nothing local deleted"
+    return 1
+  fi
+  log "verified in the bucket: $BUCKET/weekly/$(bucket_name weekly "$b")/"
+  keep_only "$b"
+}
+
+# cmd_weekly [--test-alert]: run weekly_run, mail the alert if it failed
+# or went offsite-only, then check freshness. --test-alert makes no
+# backup and only sends the alert once, marked as a test.
+cmd_weekly() {
+  if [ "${1:-}" = "--test-alert" ]; then
+    alert "TEST ONLY (offsite-backup.sh weekly --test-alert on $(uname -n), $(date '+%F %T %Z'))." \
+          "No backup was made and nothing is wrong. A real alert looks like this and says what failed."
+    return $?
+  fi
+  local out rc
+  out=$(mktemp)
+  set +e
+  ( set -e; weekly_run ) 2>&1 | tee "$out"
+  rc=${PIPESTATUS[0]}
+  set -e
+  case $rc in
+    0) ;;
+    3) alert "The weekly backup on $(uname -n) went OFFSITE ONLY (low disk space)." "" "$(cat "$out")" ;;
+    *) alert "The weekly backup on $(uname -n) FAILED (exit $rc) at $(date '+%F %T %Z')." \
+             "The newest good backup is the one before it. Output:" "" "$(tail -n 40 "$out")" ;;
+  esac
+  rm -f -- "$out"
+  cmd_freshness || true
+  [ "$rc" = 0 ] || [ "$rc" = 3 ]
+}
+
+# cmd_freshness: alert if the newest object in the bucket is older than
+# STALE_DAYS, or the bucket is empty.
+cmd_freshness() {
+  local newest age
+  newest=$(gcloud storage objects list "$BUCKET/**" --format='value(creation_time)' 2>/dev/null | sort | tail -1)
+  if [ -z "$newest" ]; then
+    alert "No backup at all was found in $BUCKET (checked $(date '+%F %T %Z'))."
+    return 1
+  fi
+  age=$(( ($(date +%s) - $(date -d "$newest" +%s)) / 86400 ))
+  log "newest object in the bucket: $newest ($age days old; limit $STALE_DAYS)"
+  if [ "$age" -gt "$STALE_DAYS" ]; then
+    alert "The newest backup in $BUCKET is $age days old (made $newest); the limit is $STALE_DAYS days." \
+          "Check the weekly backup timer and its log."
+    return 1
+  fi
 }
 
 # Retention: objects whose custom-time (else creation time) is older than
@@ -383,6 +526,9 @@ cmd_retention() {
 # writable directory the settings name.
 case ${1:-} in
   put|directive) check_dirs "$BACKUPS:w" || dir_check_failed offsite-backup ;;
+  weekly) [ "${2:-}" = "--test-alert" ] || check_dirs "$BACKUPS:w" || {
+            alert "The weekly backup on $(uname -n) did not start: directory check failed." "$DIR_PROBLEMS"
+            exit 2; } ;;
 esac
 
 case ${1:-} in
@@ -390,6 +536,8 @@ case ${1:-} in
   put) shift; cmd_put "$@" ;;
   code-archive) cmd_code_archive ;;
   directive) shift; cmd_directive "$@" ;;
+  weekly) shift; cmd_weekly "$@" ;;
+  freshness) cmd_freshness ;;
   verify) shift; verify "$1" "$2" && log "verified: $1" ;;
   *) sed -n '/^# Usage:/,/^# Exit status:/p' "$0"; exit 2 ;;
 esac
