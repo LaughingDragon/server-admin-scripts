@@ -40,7 +40,9 @@
 #               offsite-backup.sh code-archive       build + upload the code archive,
 #                                                    keep the newest ARCHIVE_KEEP in the bucket
 #               offsite-backup.sh directive ID       pre-change backup: db, custom
-#                                                    code, config sync, files, then put
+#                                                    code, config sync, files; upload and
+#                                                    verify, then delete every OTHER local
+#                                                    pre-* backup (one stays local)
 #               offsite-backup.sh verify OBJECT PATH compare one object with a file
 #               offsite-backup.sh retention [--dry-run]  apply the retention below
 #               OFFSITE_NO_PRUNE=1 offsite-backup.sh put ...   upload, delete nothing
@@ -325,8 +327,12 @@ cmd_code_archive() {
 }
 
 # Pre-change backup ("directive ID"): writes BACKUPS/pre-ID-<timestamp>/
-# with db.sql.gz, custom-code.tgz, config-sync.tgz, files.tgz; uploads it;
-# keeps the newest LOCAL_KEEP locally.
+# with db.sql.gz, custom-code.tgz, config-sync.tgz, files.tgz, uploads it
+# and verifies every file in the bucket (size + MD5). Only once the new
+# copy is verified offsite are the OTHER local pre-* backups deleted, so
+# exactly one directive backup stays on local disk.
+# OFFSITE_NO_PRUNE does not apply here. If the upload does not verify,
+# nothing local is deleted and the exit status is 1.
 cmd_directive() {
   local id=${1:?usage: offsite-backup.sh directive ID} b
   check_dirs "$SITE" || dir_check_failed offsite-backup
@@ -339,7 +345,18 @@ cmd_directive() {
   "$FILES_BACKUP" "$b/files.tgz" >/dev/null
   chmod 600 "$b"/*
   echo "backup: $b"
-  cmd_put directive "$b"
+  local p rc=0
+  put_path directive "$b" || rc=1
+  if [ $rc -ne 0 ]; then
+    log "upload problems: the new backup is not verified offsite; nothing local deleted"
+    return 1
+  fi
+  # The new backup is verified offsite: keep it as the only local one.
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ "$p" != "$b" ] || continue
+    rm -rf -- "$p"
+    log "previous local backup removed (newest is verified offsite): $p"
+  done < <(local_list directive)
 }
 
 # Retention: objects whose custom-time (else creation time) is older than
