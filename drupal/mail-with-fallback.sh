@@ -150,13 +150,14 @@ failed: $DIR_PROBLEMS)"
 fi
 
 via_drupal() {
-  local b64_body b64_subj
-  b64_body=$(printf '%s' "$body" | base64 -w0)
+  local b64_subj
   b64_subj=$(printf '%s' "$subj" | base64 -w0)
   # The PHP is in single quotes on purpose: the shell must not expand its
-  # $variables. Only the base64 values and the names are spliced in.
+  # $variables. Only the base64 subject and the names are spliced in. The
+  # body comes in on standard input: as an argument, a long one (a large
+  # report) would pass the kernel's 128 KB limit for one argument.
   # shellcheck disable=SC2016
-  timeout 120 "$SITE/vendor/bin/drush" --root="$SITE" php:eval '
+  printf '%s' "$body" | timeout 120 "$SITE/vendor/bin/drush" --root="$SITE" php:eval '
     $to = "'"$TO"'";
     $from = \Drupal::config("system.site")->get("mail");
     $name = \Drupal::config("smtp.settings")->get("smtp_fromname") ?: "'"$FROM_NAME"'";
@@ -164,7 +165,7 @@ via_drupal() {
       "id" => "site_mail", "module" => "update_site", "key" => "site_mail",
       "to" => $to, "from" => $from, "reply-to" => $from, "langcode" => "en", "params" => [],
       "subject" => base64_decode("'"$b64_subj"'"),
-      "body" => base64_decode("'"$b64_body"'"),
+      "body" => stream_get_contents(STDIN),
       "headers" => [
         "MIME-Version" => "1.0",
         "Content-Type" => "text/plain; charset=UTF-8",
