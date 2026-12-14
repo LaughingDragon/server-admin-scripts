@@ -26,19 +26,23 @@
 #               msmtp with the same mail account, so the alert does not
 #               depend on Drupal booting.
 # Requirements: bash, drush in the site's vendor/bin, msmtp, sudo rights to
-#               run commands as the web server user. A root-only msmtp
-#               config holds the SMTP password (never this script), for
-#               example /etc/msmtp-alerts (mode 640, owner root, group =
-#               WEB_USER's group):
+#               run drush as the web server user. The msmtp fallback uses
+#               the system msmtp config, /etc/msmtprc (with msmtp-mta, the
+#               same file the system sendmail uses), so the SMTP password
+#               lives in one place and never in this script. Keep that file
+#               owner root, group msmtp, mode 640, and run this script as
+#               root or as an account in the msmtp group, for example:
+#                   defaults
+#                   auth on
+#                   tls on
+#                   tls_starttls off
 #                   account alerts
 #                   host smtp.example.com
 #                   port 465
-#                   tls on
-#                   tls_starttls off
-#                   auth on
 #                   user alerts@example.com
-#                   passwordeval cat /etc/msmtp-alerts.pass
+#                   password "..."
 #                   from alerts@example.com
+#                   account default : alerts
 #               The recipient is ALERT_TO in SITE_CONF, so no address lives
 #               in this script.
 # Tested on:    Debian 13.
@@ -47,8 +51,9 @@
 #
 # Usage:        mail-with-fallback.sh "Subject" < body.txt
 #               SITE_MAIL_VIA=msmtp mail-with-fallback.sh ...   skip Drupal (to test)
-#               It sends as WEB_USER, which can read the SMTP password
-#               file, and prints which way the mail went.
+#               Drupal is asked as WEB_USER (through sudo); msmtp runs as
+#               the caller, which must be able to read the msmtp config.
+#               It prints which way the mail went.
 # Exit status:  0 sent, 1 both ways failed (or no ALERT_TO).
 
 set -uo pipefail
@@ -56,8 +61,10 @@ set -uo pipefail
 # ---- Settings -------------------------------------------------------------
 SITE=/var/www/example                    # Drupal project root (holds vendor/)
 SITE_CONF=/etc/astrolabe/site.conf       # holds ALERT_TO=admin@example.com
-MSMTPRC=/etc/msmtp-alerts                # root-only msmtp config (see above)
-MSMTP_ACCOUNT=alerts
+MSMTPRC=""                               # optional: a separate msmtp config file;
+                                         # empty = the system config, /etc/msmtprc
+MSMTP_ACCOUNT=""                         # optional: an account in that file;
+                                         # empty = its default account
 WEB_USER=www-data                        # the web server account
 FROM_NAME="Example site"                 # sender name if Drupal's SMTP settings have none
 MSMTP_FROM_NAME="Example server"         # sender name on the msmtp path
@@ -123,13 +130,10 @@ check_dirs() {
 subj=${1:?usage: mail-with-fallback.sh SUBJECT < BODY}
 body=$(cat)
 
-if [ "$(id -un)" != "$WEB_USER" ]; then
-  # exec inside a pipeline only replaces the pipeline's subshell, so the
-  # script would carry on and send a second copy itself. Exit with the
-  # child's status instead.
-  printf '%s' "$body" | sudo -u "$WEB_USER" SITE_MAIL_VIA="${SITE_MAIL_VIA:-}" "$0" "$subj"
-  exit "${PIPESTATUS[1]}"
-fi
+# Only drush runs as the web server user; msmtp runs as the caller, which
+# can read the system msmtp config (root, or the msmtp group).
+AS_WEB=()
+[ "$(id -un)" = "$WEB_USER" ] || AS_WEB=(sudo -u "$WEB_USER")
 
 TO=$(sed -n 's/^ALERT_TO=\([^[:space:]]*\)[[:space:]]*$/\1/p' "$SITE_CONF" 2>/dev/null | head -n1)
 if [ -z "$TO" ]; then
@@ -157,7 +161,7 @@ via_drupal() {
   # body comes in on standard input: as an argument, a long one (a large
   # report) would pass the kernel's 128 KB limit for one argument.
   # shellcheck disable=SC2016
-  printf '%s' "$body" | timeout 120 "$SITE/vendor/bin/drush" --root="$SITE" php:eval '
+  printf '%s' "$body" | timeout 120 "${AS_WEB[@]}" "$SITE/vendor/bin/drush" --root="$SITE" php:eval '
     $to = "'"$TO"'";
     $from = \Drupal::config("system.site")->get("mail");
     $name = \Drupal::config("smtp.settings")->get("smtp_fromname") ?: "'"$FROM_NAME"'";
@@ -187,8 +191,11 @@ via_msmtp() {
     printf 'Date: %s\n' "$(date -R)"
     printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n'
     printf '%s\n' "$body"
-  } | timeout 120 msmtp -C "$MSMTPRC" -a "$MSMTP_ACCOUNT" "$TO"
+  } | timeout 120 msmtp "${msmtp_args[@]}" "$TO"
 }
+msmtp_args=()
+[ -n "$MSMTPRC" ] && msmtp_args+=(--file="$MSMTPRC")
+[ -n "$MSMTP_ACCOUNT" ] && msmtp_args+=(--account="$MSMTP_ACCOUNT")
 
 if [ "${SITE_MAIL_VIA:-}" != "msmtp" ]; then
   if via_drupal 2>/dev/null; then

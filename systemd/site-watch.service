@@ -1,5 +1,7 @@
-# Example unit for site-watch.sh. It needs no special rights: the web
-# server account is fine. systemd creates the state folder.
+# Example unit for site-watch.sh. It needs no special rights, but its
+# alerts go through mail-with-fallback.sh, whose msmtp fallback reads the
+# system msmtp config (/etc/msmtprc, group msmtp): run it as an account in
+# that group, or the fallback cannot send. systemd creates the state folder.
 [Unit]
 Description=Website outage check (site-watch.sh)
 Documentation=man:systemd.service(5)
@@ -8,8 +10,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=www-data
-Group=www-data
+User=deploy
+Group=deploy
 UMask=0022
 StateDirectory=site-watch
 StateDirectoryMode=0750
